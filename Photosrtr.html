@@ -821,4 +821,384 @@ function showDone(){
     <h2>All sorted!</h2>
     <div class="summary">
       <div class="sum keep"><div class="sum-num">${keep}</div><div class="sum-label">Keep</div></div>
-      <div class="sum maybe"><div class="sum-num">${maybe}</div><div class="sum-label">Maybe</div
+      <div class="sum maybe"><div class="sum-num">${maybe}</div><div class="sum-label">Maybe</div></div>
+      <div class="sum trash"><div class="sum-num">${trash}</div><div class="sum-label">Trash</div></div>
+    </div>
+    <button class="review-btn" id="btnReview">Review &amp; Folders</button>
+    <button class="review-btn" id="btnRestart">Start Over</button>
+    <div class="hint" style="margin-top:14px;">This app only labels photos. It does not delete anything from your library.</div>
+  `;
+  stage.appendChild(wrap);
+
+  $('btnReview').addEventListener('click', openReview);
+  $('btnRestart').addEventListener('click', restart);
+}
+
+function restart(){
+  state.photos.forEach(p => { p.decision = null; p.folderId = null; });
+  state.index = 0;
+  state.history = [];
+  actions.style.display = 'flex';
+  renderCurrent();
+}
+
+/* ---------- FOLDER CHIPS ---------- */
+function renderFolderChips(){
+  const chips = $('folderChips');
+  if(!chips) return;
+  const all = [{id:'__all', name:'All', emoji:'📷'}, ...state.folders];
+  chips.innerHTML = all.map(f => {
+    const isAll = f.id === '__all';
+    const count = isAll ? state.photos.length : state.photos.filter(p => p.folderId === f.id).length;
+    const active = state.activeFolder === f.id || (isAll && state.activeFolder === null);
+    return `
+      <button class="folder-chip ${active ? 'active' : ''}" data-folder="${f.id}">
+        <span class="f-emoji">${f.emoji}</span>
+        <span>${escapeHtml(f.name)}</span>
+        <span class="f-count">${count}</span>
+        ${!isAll && !f.builtin ? `<button class="f-del" data-del="${f.id}" title="Delete folder">✕</button>` : ''}
+      </button>
+    `;
+  }).join('');
+
+  chips.querySelectorAll('.folder-chip').forEach(chip => {
+    chip.addEventListener('click', (e) => {
+      if(e.target.closest('.f-del')) return;
+      const id = chip.dataset.folder;
+      state.activeFolder = id === '__all' ? null : id;
+      renderFolderChips();
+      openFolderView();
+    });
+  });
+  chips.querySelectorAll('.f-del').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.del;
+      deleteFolder(id);
+    });
+  });
+}
+
+/* ---------- MOVE CURRENT PHOTO ---------- */
+$('btnMoveCurrent').addEventListener('click', () => {
+  const photo = state.photos.find(p => p.decision === null && p.folderId === null);
+  if(!photo){ toast('No photo to move'); return; }
+  openFolderPicker(photo);
+});
+
+function openFolderPicker(photo){
+  const overlay = document.createElement('div');
+  overlay.className = 'sheet-overlay';
+  overlay.innerHTML = `
+    <div class="sheet">
+      <h3>Move to folder</h3>
+      <div class="sheet-list">
+        ${state.folders.map(f => `
+          <button class="sheet-item" data-folder="${f.id}">
+            <span class="ico">${f.emoji}</span>
+            <div>
+              <div>${escapeHtml(f.name)}</div>
+              <div class="meta">${state.photos.filter(p => p.folderId === f.id).length} photo(s)</div>
+            </div>
+          </button>
+        `).join('')}
+        <button class="sheet-item new-folder" id="sheetNewFolder">+ Create new folder</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  overlay.addEventListener('click', (e) => {
+    if(e.target === overlay) overlay.remove();
+  });
+  overlay.querySelectorAll('.sheet-item[data-folder]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      movePhotoToFolder(photo, btn.dataset.folder);
+      overlay.remove();
+    });
+  });
+  overlay.querySelector('#sheetNewFolder').addEventListener('click', () => {
+    overlay.remove();
+    openNewFolderModal((newFolder) => {
+      movePhotoToFolder(photo, newFolder.id);
+    });
+  });
+}
+
+function movePhotoToFolder(photo, folderId){
+  state.history.push({index: state.photos.indexOf(photo), prevDecision: photo.decision, prevFolder: photo.folderId});
+  photo.folderId = folderId;
+  photo.decision = null;
+  renderCurrent();
+  updateCounter();
+  toast('Moved to folder');
+}
+
+/* ---------- NEW FOLDER MODAL ---------- */
+$('btnNewFolder').addEventListener('click', () => openNewFolderModal());
+
+function openNewFolderModal(callback){
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `
+    <div class="modal">
+      <h3>New Folder</h3>
+      <div class="modal-row">
+        <label>Name</label>
+        <input class="modal-input" id="newFolderName" placeholder="e.g. Summer Trip" maxlength="24">
+      </div>
+      <div class="modal-row">
+        <label>Icon</label>
+        <div class="emoji-grid" id="emojiGrid">
+          ${EMOJI_OPTIONS.map((e, i) => `<button class="emoji-opt ${i===0?'selected':''}" data-emoji="${e}">${e}</button>`).join('')}
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="modal-btn" id="cancelFolder">Cancel</button>
+        <button class="modal-btn primary" id="saveFolder">Create</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  let chosenEmoji = EMOJI_OPTIONS[0];
+  overlay.querySelectorAll('.emoji-opt').forEach(btn => {
+    btn.addEventListener('click', () => {
+      overlay.querySelectorAll('.emoji-opt').forEach(b => b.classList.remove('selected'));
+      btn.classList.add('selected');
+      chosenEmoji = btn.dataset.emoji;
+    });
+  });
+
+  const close = () => overlay.remove();
+  overlay.querySelector('#cancelFolder').addEventListener('click', close);
+  overlay.addEventListener('click', e => { if(e.target === overlay) close(); });
+
+  overlay.querySelector('#saveFolder').addEventListener('click', () => {
+    const name = overlay.querySelector('#newFolderName').value.trim();
+    if(!name){ overlay.querySelector('#newFolderName').focus(); return; }
+    const folder = {
+      id: 'f_' + Math.random().toString(36).slice(2, 10),
+      name,
+      emoji: chosenEmoji,
+      category: 'custom',
+      builtin: false
+    };
+    state.folders.push(folder);
+    close();
+    renderFolderChips();
+    toast('Folder created');
+    if(callback) callback(folder);
+  });
+}
+
+/* ---------- DELETE FOLDER ---------- */
+function deleteFolder(folderId){
+  const folder = state.folders.find(f => f.id === folderId);
+  if(!folder || folder.builtin) return;
+  const count = state.photos.filter(p => p.folderId === folderId).length;
+  if(count > 0){
+    if(!confirm(`Delete "${folder.name}"? Its ${count} photo(s) will return to the queue.`)) return;
+  } else {
+    if(!confirm(`Delete folder "${folder.name}"?`)) return;
+  }
+  state.photos.forEach(p => { if(p.folderId === folderId) p.folderId = null; });
+  state.folders = state.folders.filter(f => f.id !== folderId);
+  if(state.activeFolder === folderId) state.activeFolder = null;
+  renderFolderChips();
+  updateCounter();
+  toast('Folder deleted');
+}
+
+/* ---------- FOLDER VIEW ---------- */
+function openFolderView(){
+  const folder = state.activeFolder ? state.folders.find(f => f.id === state.activeFolder) : null;
+  const photos = folder
+    ? state.photos.filter(p => p.folderId === folder.id)
+    : state.photos;
+
+  const view = document.createElement('div');
+  view.className = 'review-view';
+  view.id = 'folderView';
+  view.innerHTML = `
+    <div class="review-header">
+      <h2>${folder ? folder.emoji + ' ' + escapeHtml(folder.name) : '📷 All Photos'} · ${photos.length}</h2>
+      <button class="review-close" id="folderClose">✕</button>
+    </div>
+    <div class="review-grid" id="folderGrid"></div>
+  `;
+  stage.appendChild(view);
+  $('folderClose').addEventListener('click', () => { view.remove(); });
+
+  const grid = view.querySelector('#folderGrid');
+  if(photos.length === 0){
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--muted);padding:40px;font-size:12px;">No photos in this folder yet.</div>';
+    return;
+  }
+  grid.innerHTML = photos.map(p => {
+    const badge = p.decision || (p.folderId ? 'folder' : 'pending');
+    return `
+      <div class="review-thumb" data-id="${p.id}">
+        <img src="${p.url}" alt="">
+        <div class="badge ${badge === 'keep' ? 'keep' : badge === 'trash' ? 'trash' : badge === 'maybe' ? 'maybe' : ''}">${badge}</div>
+        <button class="restore" data-id="${p.id}" title="Unsort">↺</button>
+      </div>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('.restore').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const photo = state.photos.find(p => p.id === id);
+      if(!photo) return;
+      photo.decision = null;
+      photo.folderId = null;
+      view.remove();
+      renderCurrent();
+      updateCounter();
+      toast('Returned to queue');
+    });
+  });
+}
+
+/* ---------- REVIEW (from Done) ---------- */
+function openReview(){
+  const view = document.createElement('div');
+  view.className = 'review-view';
+  view.id = 'reviewView';
+  view.innerHTML = `
+    <div class="review-header">
+      <h2>Review</h2>
+      <button class="review-close" id="reviewClose">✕</button>
+    </div>
+    <div id="reviewContent"></div>
+  `;
+  stage.appendChild(view);
+  $('reviewClose').addEventListener('click', () => view.remove());
+  renderReviewContent(view.querySelector('#reviewContent'));
+}
+
+function renderReviewContent(content){
+  const sections = [
+    {key:'keep',  title:'✓ Keep'},
+    {key:'maybe', title:'◐ Maybe'},
+    {key:'trash', title:'✕ Trash'}
+  ];
+  const html = sections.map(s => {
+    const items = state.photos.filter(p => p.decision === s.key);
+    if(items.length === 0) return '';
+    return `
+      <div class="review-section">
+        <h3>${s.title} · ${items.length}</h3>
+        <div class="review-grid">
+          ${items.map(p => `
+            <div class="review-thumb" data-id="${p.id}">
+              <img src="${p.url}" alt="">
+              <div class="badge ${s.key}">${s.key}</div>
+              <button class="restore" data-id="${p.id}" title="Restore">↺</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }).join('');
+  content.innerHTML = html || '<div style="text-align:center;color:var(--muted);padding:40px;font-size:12px;">No photos sorted yet.</div>';
+
+  content.querySelectorAll('.restore').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      const photo = state.photos.find(p => p.id === id);
+      if(!photo) return;
+      photo.decision = null;
+      photo.folderId = null;
+      const view = $('reviewView');
+      if(view) view.remove();
+      actions.style.display = 'flex';
+      renderCurrent();
+      updateCounter();
+    });
+  });
+}
+
+/* ---------- TOAST ---------- */
+let toastTimer;
+function toast(msg){
+  let el = $('toast');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'toast';
+    el.style.cssText = `
+      position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(120px);
+      background:linear-gradient(135deg,rgba(176,38,255,0.95),rgba(255,43,214,0.9));
+      color:#fff;padding:12px 20px;border-radius:12px;
+      font-size:12px;font-weight:800;letter-spacing:0.4px;
+      box-shadow:0 8px 32px rgba(176,38,255,0.6);
+      transition:transform 0.35s cubic-bezier(0.34,1.56,0.64,1);
+      z-index:1000;white-space:nowrap;
+    `;
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.style.transform = 'translateX(-50%) translateY(0)';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.style.transform = 'translateX(-50%) translateY(120px)';
+  }, 1800);
+}
+
+/* ---------- HELPERS ---------- */
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+/* ---------- DYNAMIC APPLE TOUCH ICON (PNG via canvas) ---------- */
+function buildAppleTouchIcon(){
+  try{
+    const size = 180;
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const ctx = c.getContext('2d');
+
+    // Background
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillRect(0, 0, size, size);
+
+    // Pink rounded square (left/back)
+    roundRect(ctx, 34, 46, 82, 82, 16);
+    ctx.fillStyle = '#f43f76';
+    ctx.fill();
+
+    // Cyan outline square (right/front)
+    roundRect(ctx, 72, 58, 74, 74, 16);
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = '#79e6dd';
+    ctx.stroke();
+
+    const link = document.createElement('link');
+    link.rel = 'apple-touch-icon';
+    link.sizes = '180x180';
+    link.href = c.toDataURL('image/png');
+    document.head.appendChild(link);
+  }catch(e){}
+}
+
+function roundRect(ctx, x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/* ---------- BOOT ---------- */
+initDefaultFolders();
+showIntro();
+buildAppleTouchIcon();
+updateCounter();
+</script>
+</body>
+</html>
